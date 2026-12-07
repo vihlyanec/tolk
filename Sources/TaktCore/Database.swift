@@ -70,12 +70,12 @@ public final class Database {
     public static func export(_ snapshot: Snapshot, to url: URL) throws {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         var exported = snapshot
-        exported.tickTick = nil; exported.appleCalendar = nil
+        exported.tickTick = nil; exported.appleCalendar = nil; exported.cloudWorkspace = nil
         try encoder.encode(exported.validated()).write(to: url, options: .atomic)
     }
     public static func readExport(_ url: URL) throws -> Snapshot {
         var imported = try JSONDecoder().decode(Snapshot.self, from: Data(contentsOf: url)).validated()
-        imported.tickTick = nil; imported.appleCalendar = nil
+        imported.tickTick = nil; imported.appleCalendar = nil; imported.cloudWorkspace = nil
         for i in imported.items.indices { imported.items[i].externalRecurrence = nil }
         return imported
     }

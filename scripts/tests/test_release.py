@@ -76,4 +76,34 @@ class ReleaseArtifactTests(unittest.TestCase):
             self.assertIn('--paginate',github.call_args.args[0])
             self.assertNotIn('/tags/',github.call_args.args[0][1])
 
+    def test_build_can_only_come_from_successful_ci_for_the_current_commit(self):
+        repository = self.config['repository']
+        commit = 'a' * 40
+        run = dict(head_sha=commit, status='completed', conclusion='success', path='.github/workflows/ci.yml',
+                   event='push', head_repository=dict(full_name=repository))
+        with patch.object(self.release, 'github', return_value=json.dumps(run)):
+            self.release.checked_ci_run(repository, commit, 123)
+        invalid_runs = (
+            dict(head_sha='b' * 40), dict(status='in_progress'), dict(conclusion='failure'),
+            dict(path='.github/workflows/other.yml'), dict(event='pull_request'),
+            dict(head_repository=dict(full_name='unrelated/tolk')),
+        )
+        for change in invalid_runs:
+            with self.subTest(change=change), patch.object(self.release, 'github', return_value=json.dumps(run | change)):
+                with self.assertRaises(ValueError):
+                    self.release.checked_ci_run(repository, commit, 123)
+
+    def test_untracked_ios_project_and_info_are_release_inputs(self):
+        with patch.object(self.release, 'ROOT', self.root):
+            self.release.output(['git', 'init', '-q'])
+            self.release.output(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+                                 '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'Fixture'])
+            self.assertTrue(self.release.source_state()[1])
+            for name in ('TolkPhone.xcodeproj/project.pbxproj', 'TolkPhone-Info.plist'):
+                candidate = self.root / name
+                candidate.parent.mkdir(exist_ok=True)
+                candidate.write_text('fixture')
+                self.assertFalse(self.release.source_state()[1], name)
+                candidate.unlink()
+
 if __name__ == '__main__': unittest.main()

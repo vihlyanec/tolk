@@ -32,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     private var previousApplication: NSRunningApplication?
     private var lastShift: Bool?
     private var reminderTimer: Timer?
+    private var cloudDriveTask: Task<Void, Never>?
 
     override init() {
         let id = Bundle.main.bundleIdentifier ?? ""
@@ -63,6 +64,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
             NSApp.applicationIconImage = icon
         }
         if !state.isDemo { state.appUpdater = AppUpdater() }
+        if !state.isDemo && !state.isSyncTest {
+            state.phoneUpdater = PhoneUpdater(dataDirectory: state.dataURL.deletingLastPathComponent())
+            state.phoneUpdater?.start()
+        }
         state.syncCoordinator = SyncCoordinator(state: state)
         state.syncCoordinator?.start()
         state.accountService = AccountService(state: state)
@@ -84,6 +89,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         focusEdge?.sync()
         reminders.reportError = { [weak self] text in self?.state.errorMessage = text }
         state.didSave = { [weak self] in self?.refreshServices(); self?.state.syncCoordinator?.localChanged(); self?.state.acceptAccountFocus(); self?.state.accountService?.changed() }
+        if state.canSyncViaCloudDrive {
+            let sync = CloudDriveSync(
+                storageURL: state.dataURL.deletingLastPathComponent().appendingPathComponent("icloud-drive.json"),
+                snapshot: { [weak state = self.state] in
+                    guard let state else { throw CancellationError() }
+                    return try state.snapshotForCloudDrive()
+                },
+                save: { [weak state = self.state] snapshot in
+                    guard let state else { throw CancellationError() }
+                    try state.saveCloudSnapshot(snapshot)
+                }
+            )
+            state.cloudDriveSync = sync
+            cloudDriveTask = Task { await sync.run() }
+        }
         state.onTaskCompleted = { [weak self] preferences in self?.completionFeedback.play(preferences) }
         if !state.isSyncTest && !isWidgetDemo { keys = HotKeys { [weak self] id in if id == 1 { self?.openQuick(date: nil) } else { self?.openSticky(id: nil) } } }
         widgetBridge?.start()
@@ -100,6 +120,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     func applicationDidBecomeActive(_ notification: Notification) {
         guard !ProcessInfo.processInfo.arguments.contains("--render") else { return }
         if mainWindow == nil { showMain() }
+        state.cloudDriveSync?.requestSync()
+        state.phoneUpdater?.check()
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { showMain(); return true }
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -119,7 +141,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         state.flushDocumentBodies() ? .terminateNow : .terminateCancel
     }
-    func applicationWillTerminate(_ notification: Notification) { widgetBridge?.stop(); state.flushQuickDraft(); state.syncCoordinator?.stop(); state.accountService?.stop(); keys?.stop(); reminderTimer?.invalidate(); todayPopover?.close(); demoPauseTask?.cancel() }
+    func applicationWillTerminate(_ notification: Notification) { widgetBridge?.stop(); state.flushQuickDraft(); state.syncCoordinator?.stop(); state.accountService?.stop(); state.phoneUpdater?.stop(); keys?.stop(); reminderTimer?.invalidate(); todayPopover?.close(); demoPauseTask?.cancel(); cloudDriveTask?.cancel() }
     func windowWillClose(_ notification: Notification) {
         if notification.object as? NSWindow === mainWindow { state.flushDocumentBodies() }
     }

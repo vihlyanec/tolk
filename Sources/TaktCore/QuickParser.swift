@@ -20,15 +20,33 @@ public struct ParsedTask: Sendable {
     public var schedule: Schedule = .unscheduled
     public var warnings: [String] = []
     public var tokens: [QuickToken] = []
+    public var unknownTagNames: [String] = []
     public func item() -> Item {
         var item = Item(title: title, projectID: projectID)
         if let section { item.section = section }
         item.tagIDs = tagIDs; item.priority = priority; item.duration = duration; item.schedule = schedule
         return item
     }
+
+    /// Apply only recognized commands to a form's explicit fields and contextual defaults.
+    public func applyingCommands(to draft: Item) -> Item {
+        guard !tokens.isEmpty else { return draft }
+        var item = draft
+        item.title = title
+        let kinds = Set(tokens.map(\.kind))
+        if kinds.contains(.project) {
+            item.projectID = projectID
+            item.section = section ?? "Без раздела"
+        }
+        for id in tagIDs where !item.tagIDs.contains(id) { item.tagIDs.append(id) }
+        if kinds.contains(.priority) { item.priority = priority }
+        if hasExplicitDuration { item.duration = duration }
+        if kinds.contains(.date) || kinds.contains(.time) { item.schedule = schedule }
+        return item
+    }
 }
 public enum QuickParser {
-    public static func parse(_ text: String, projects: [Project], tags: [Tag], now: Date = Date(), calendar: Calendar = Dates.calendar(), literalRanges: [NSRange] = [], consumeRedundantCommands: Bool = false) -> ParsedTask {
+    public static func parse(_ text: String, projects: [Project], tags: [Tag], now: Date = Date(), calendar: Calendar = Dates.calendar(), literalRanges: [NSRange] = [], consumeRedundantCommands: Bool = false, defaultDay: Date? = nil, warnOnUnknownTags: Bool = true) -> ParsedTask {
         var source = text
         var result = ParsedTask(title: text)
         var protectedProjectRanges: [NSRange] = []
@@ -71,7 +89,11 @@ public enum QuickParser {
         consume(#"(?<![\p{L}\p{N}_/])#(?:"([^"\n]+)"|([\p{L}\p{N}_-]+))"#, kind: .tag) { values in
             let name = values[1].isEmpty ? values[2] : values[1]
             guard let tag = tags.first(where: { $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }) else {
-                result.warnings.append("Тег «\(name)» не найден — создайте его в боковой панели"); return false
+                if !result.unknownTagNames.contains(where: { $0.localizedCaseInsensitiveCompare(name) == .orderedSame }) {
+                    result.unknownTagNames.append(name)
+                }
+                if warnOnUnknownTags { result.warnings.append("Тег «\(name)» не найден — создайте его в боковой панели") }
+                return false
             }
             if !result.tagIDs.contains(tag.id) { result.tagIDs.append(tag.id) }; return true
         }
@@ -172,7 +194,7 @@ public enum QuickParser {
             guard clock == nil else { return false }
             clock = (Int(values[1]) ?? 0, 0); return true
         }
-        if let clock, let start = calendar.date(bySettingHour: clock.0, minute: clock.1, second: 0, of: day ?? now) {
+        if let clock, let start = calendar.date(bySettingHour: clock.0, minute: clock.1, second: 0, of: day ?? defaultDay ?? now) {
             result.schedule = .timed(start)
             if start < now { result.warnings.append("Распознанное время уже прошло — проверьте дату") }
         } else if let exactRelative { result.schedule = .timed(exactRelative) }

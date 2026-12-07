@@ -69,6 +69,9 @@ struct SettingsView: View {
                 }
                 Text("Закрытие главного окна оставляет приложение в строке меню. Команда «Завершить» останавливает глобальные сочетания и напоминания.").font(.system(size: 11)).foregroundStyle(.secondary)
             }
+            if let cloudDriveSync = state.cloudDriveSync {
+                CloudDriveSettingsSection(sync: cloudDriveSync)
+            }
             AccountSettingsSection(state: state)
             SyncSettingsSections(state: state)
             Section("Данные на этом Mac") {
@@ -96,6 +99,18 @@ struct SettingsView: View {
                     }
                 } else { Text("Обновления недоступны в Demo.").font(.system(size: 11)).foregroundStyle(.secondary) }
             }
+            if let updater = state.phoneUpdater {
+                Section("Обновления iPhone") {
+                    Toggle("Обновлять iPhone автоматически", isOn: Binding(get: { updater.enabled }, set: { updater.enabled = $0 }))
+                    Text("Толк устанавливает версию из этой сборки Mac через Xcode на сопряжённый iPhone. Оставьте устройства в одной сети.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if updater.enabled {
+                        if updater.isChecking { ProgressView("Проверяем обновление iPhone…") }
+                        else { Text(updater.status).font(.caption).foregroundStyle(.secondary) }
+                        Button("Проверить сейчас") { updater.check(manual: true) }.disabled(updater.isChecking)
+                    }
+                }
+            }
             Section("О Толке") {
                 Text("Личный менеджер задач · версия \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "локальная сборка")\nЗадачи и заметки хранятся локально.").font(.system(size: 12))
                 if let notice = state.notice { Text(notice).foregroundStyle(Palette.accent) }
@@ -116,6 +131,9 @@ struct SettingsView: View {
             let imported = try Database.readExport(url)
             let alert = NSAlert(); alert.messageText = "Заменить данные Толка?"
             alert.informativeText = "Будет загружено записей: \(imported.items.count). Текущие данные сохранятся в отдельном экспорте перед заменой."
+            if state.data.cloudWorkspace != nil {
+                alert.informativeText += " Изменения попадут на iPhone при следующем обмене через iCloud Drive."
+            }
             alert.addButton(withTitle: "Заменить"); alert.addButton(withTitle: "Отмена")
             guard alert.runModal() == .alertFirstButtonReturn else { return }
             guard state.flushDocumentBodies() else { return }

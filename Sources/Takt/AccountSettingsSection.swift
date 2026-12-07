@@ -27,7 +27,7 @@ struct AccountSettingsSection: View {
         }
     }
     var body: some View {
-        Section("Аккаунт · Mac и iPhone") {
+        Section("Аккаунт веб-версии") {
             if let service = state.accountService {
                 if let account = state.data.accountSync {
                     Text(account.name).fontWeight(.medium)
@@ -59,7 +59,7 @@ struct AccountSettingsSection: View {
                         }.padding(.vertical,8)
                     }
                 } else {
-                    Text("Общие задачи, заметки, проекты, метки и настройки на Mac и iPhone.").font(.caption).foregroundStyle(.secondary)
+                    Text("Общие задачи, заметки, проекты, метки и настройки в Толке на Mac и в веб-версии.").font(.caption).foregroundStyle(.secondary)
                     TextField("Адрес веб-версии",text:Binding(get:{service.origin},set:{service.origin=$0})).disabled(service.connecting)
                     if service.connecting { Button("Отменить подключение") { service.cancelConnection() } }
                     else { Button("Подключить и объединить данные") { service.connect() }.buttonStyle(.borderedProminent).disabled(state.isDemo) }

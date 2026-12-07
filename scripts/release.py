@@ -2,6 +2,7 @@
 """Local release preparation and explicit draft/publish steps; never stores a GitHub token."""
 import argparse
 import base64
+import filecmp
 import hashlib
 import json
 import os
@@ -17,11 +18,11 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from configure_bundle import ROOT, read_configuration
 from sign_bundle import identity_for
-from verify_build_sdk import verify_binary
+from verify_build_sdk import parse_build_version, verify_binary
 
 RELEASES = Path(os.environ.get('TOLK_RELEASE_DIR', ROOT / 'build/releases'))
 SPARKLE_NAMESPACE = '{http://www.andymatuschak.org/xml-namespaces/sparkle}'
-PUBLISH_PATHS = ['Sources','Tests','Resources','scripts','.github','Release','web','Package.swift','README.md','DISTRIBUTION.md','THIRD_PARTY_NOTICES.md','.gitignore']
+PUBLISH_PATHS = ['Sources','Tests','Resources','scripts','.github','Release','web','Package.swift','TolkPhone.xcodeproj','TolkPhone-Info.plist','README.md','DISTRIBUTION.md','THIRD_PARTY_NOTICES.md','.gitignore']
 
 def run(args, **kwargs):
     return subprocess.run([str(a) for a in args], cwd=ROOT, check=True, **kwargs)
@@ -81,12 +82,52 @@ def backup_key(destination):
     destination.chmod(0o600)
     print('Копия ключа сохранена. Храните её в защищённом хранилище; в GitHub её загружать не нужно.')
 
+def checked_ci_run(repository, commit, run_id):
+    info = json.loads(github(['api', f'repos/{repository}/actions/runs/{run_id}']))
+    if (info.get('head_sha') != commit or info.get('status') != 'completed'
+            or info.get('conclusion') != 'success' or info.get('path') != '.github/workflows/ci.yml'
+            or info.get('event') not in {'push', 'workflow_dispatch'}
+            or (info.get('head_repository') or {}).get('full_name', '').lower() != repository.lower()):
+        raise ValueError('Нужен успешный запуск штатного CI для текущего коммита из этого репозитория')
+
+def prepare_ci_app(stage, repository, commit, run_id, env):
+    checked_ci_run(repository, commit, run_id)
+    download = stage / 'download'
+    github(['run', 'download', str(run_id), '--repo', repository, '--name', 'tolk-macos-universal',
+            '--dir', str(download)])
+    run(['ditto', '-x', '-k', download / 'Tolk.app.zip', stage / 'apps'])
+    app = stage / 'apps/Толк.app'
+    widget = app / 'Contents/PlugIns/TaktWidget.appex'
+    host_info = app / 'Contents/Info.plist'
+    widget_info = widget / 'Contents/Info.plist'
+    if (plistlib.loads(host_info.read_bytes())['CFBundleIdentifier'] != 'local.takt.mac'
+            or plistlib.loads(widget_info.read_bytes())['CFBundleIdentifier'] != 'local.takt.mac.tasks'):
+        raise ValueError('В артефакте CI неверные идентификаторы приложения или виджета')
+    run(['codesign', '--verify', '--deep', '--strict', app])
+    host_binary = app / 'Contents/MacOS/Takt'
+    sdk = parse_build_version(output(['vtool', '-arch', 'arm64', '-show-build', host_binary]))['sdk']
+    build_versions = verify_binary(host_binary, sdk, universal=True)
+    verify_binary(widget / 'Contents/MacOS/TaktWidget', sdk, universal=True)
+    expected_phone = stage / 'iphone'
+    run([sys.executable, 'scripts/package_iphone_update.py', expected_phone, '--commit', commit])
+    actual_phone = app / 'Contents/Resources/iPhoneUpdate'
+    if any(not (actual_phone / file.name).is_file() or not filecmp.cmp(file, actual_phone / file.name, shallow=False)
+           for file in expected_phone.iterdir()):
+        raise ValueError('Вложенный проект iPhone отличается от исходников коммита')
+    run([sys.executable, 'scripts/configure_bundle.py', app, '--release'], env=env)
+    widget_metadata = plistlib.loads(widget_info.read_bytes())
+    widget_metadata.update(CFBundleShortVersionString=env['TOLK_VERSION'], CFBundleVersion=env['TOLK_BUILD'])
+    widget_info.write_bytes(plistlib.dumps(widget_metadata, sort_keys=False))
+    run([sys.executable, 'scripts/sign_bundle.py', app, '--release'])
+    return app, build_versions
+
 def prepare(args):
     application_identity = identity_for(release=not args.test_build)
     commit, clean = source_state()
     if (not clean or commit is None) and not args.test_build:
         raise ValueError('Перед выпуском сохраните изменения исходников в Git. Для локального теста используйте --test-build --key-file ВРЕМЕННЫЙ_КЛЮЧ')
     if args.test_build and not args.key_file: raise ValueError('Тестовый выпуск требует отдельного временного --key-file')
+    if args.test_build and args.ci_run_id: raise ValueError('Для сборки из CI нужен обычный выпуск без --test-build')
     config = read_configuration(); folder = release_dir(args.version)
     if args.key_file:
         try: run(['swift','scripts/check_update_key.swift',Path(args.key_file).resolve(),config['public_key']])
@@ -106,12 +147,15 @@ def prepare(args):
         stage = Path(temp); apps = stage / 'apps'; feed = stage / 'feed'; feed.mkdir()
         env = dict(os.environ, TOLK_RELEASE='1', TOLK_TEST_BUILD='1' if args.test_build else '0', TOLK_UNIVERSAL='1', TOLK_VERSION=args.version,
                    TOLK_BUILD=str(args.build), TOLK_OUTPUT_DIR=str(apps))
-        run(['zsh', 'scripts/build.sh'], env=env)
-        app = apps / 'Толк.app'
-        sdk_version = output(['xcrun', '--sdk', 'macosx', '--show-sdk-version'])
-        build_versions = verify_binary(app / 'Contents/MacOS/Takt', sdk_version, universal=True)
-        archs = output(['lipo', '-archs', app / 'Contents/MacOS/Takt']).split()
-        if not {'arm64','x86_64'}.issubset(archs): raise ValueError('Релиз должен поддерживать Apple Silicon и Intel')
+        if not args.test_build:
+            env['TOLK_IPHONE_SOURCE_COMMIT'] = commit
+        if args.ci_run_id:
+            app, build_versions = prepare_ci_app(stage, config['repository'], commit, args.ci_run_id, env)
+        else:
+            run(['zsh', 'scripts/build.sh'], env=env)
+            app = apps / 'Толк.app'
+            sdk_version = output(['xcrun', '--sdk', 'macosx', '--show-sdk-version'])
+            build_versions = verify_binary(app / 'Contents/MacOS/Takt', sdk_version, universal=True)
         archive = feed / f'Tolk-{args.version}.zip'
         run(['ditto', '-c', '-k', '--sequesterRsrc', '--keepParent', app, archive])
         shutil.copyfile(notes, feed / f'Tolk-{args.version}.md')
@@ -131,7 +175,7 @@ def prepare(args):
         (feed / 'checksums.txt').write_text(''.join(f'{digest}  {name}\n' for name,digest in checksums.items()))
         checksums['checksums.txt'] = hashlib.sha256((feed / 'checksums.txt').read_bytes()).hexdigest()
         (feed / 'manifest.json').write_text(json.dumps(dict(version=args.version, build=args.build, repository=config['repository'],
-            public_key=config['public_key'], application_signing_identity=application_identity, build_versions=build_versions, source_commit=commit, source_clean=clean, test_build=args.test_build, sha256=checksums), ensure_ascii=False, indent=2) + '\n')
+            public_key=config['public_key'], application_signing_identity=application_identity, build_versions=build_versions, source_commit=commit, source_clean=clean, ci_run_id=args.ci_run_id, test_build=args.test_build, sha256=checksums), ensure_ascii=False, indent=2) + '\n')
         shutil.copytree(feed, folder)
     print(f'Выпуск подготовлен: {folder}')
     if args.test_build: print('Это тестовая сборка. Её загрузка и публикация запрещены.')
@@ -194,6 +238,7 @@ if __name__ == '__main__':
     p = commands.add_parser('setup'); p.add_argument('repository')
     p = commands.add_parser('backup-key'); p.add_argument('destination')
     p = commands.add_parser('prepare'); p.add_argument('version'); p.add_argument('build', type=int); p.add_argument('--notes', required=True); p.add_argument('--test-build', action='store_true', help='Непубликуемая проверочная сборка'); p.add_argument('--key-file', help='Необязательный файл ключа вместо Связки ключей')
+    p.add_argument('--ci-run-id', type=int, help='Использовать проверенную сборку Mac из GitHub Actions для текущего коммита')
     for name in ['upload','publish']:
         p = commands.add_parser(name); p.add_argument('version')
     args = parser.parse_args()
