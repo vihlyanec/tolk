@@ -92,6 +92,13 @@ for takt_variant in "${tolk_variants[@]}"; do
             -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string $tolk_widget_scheme" "$takt_bundle/Contents/Info.plist"
         zsh scripts/build_widget_extension.sh "$takt_bundle"
     fi
+    if [[ "$takt_variant" == "Толк" && ( ${TOLK_RELEASE:-0} == 1 || ${TOLK_IPHONE_PAYLOAD:-0} == 1 ) ]]; then
+        tolk_phone_args=()
+        if [[ ${TOLK_RELEASE:-0} == 1 && ${TOLK_TEST_BUILD:-0} != 1 ]]; then
+            tolk_phone_args=(--commit "${TOLK_IPHONE_SOURCE_COMMIT:-HEAD}")
+        fi
+        python3 scripts/package_iphone_update.py "$takt_bundle/Contents/Resources/iPhoneUpdate" "${tolk_phone_args[@]}"
+    fi
     python3 scripts/sign_bundle.py "$takt_bundle" "${tolk_sign_args[@]}"
     # Remove only the generated destination: ditto merges could retain obsolete app files.
     if [[ -d "$tolk_output/$takt_variant.app" ]]; then rm -rf "$tolk_output/$takt_variant.app"; fi

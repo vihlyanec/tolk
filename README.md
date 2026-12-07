@@ -12,6 +12,8 @@
 
 Первый опубликованный выпуск: [1.0.0](https://github.com/vihlyanec/tolk/releases/tag/v1.0.0).
 
+Для iPhone откройте `TolkPhone.xcodeproj`. [Установка через Xcode и синхронизация с Mac](INSTALLATION.md#iphone-через-xcode).
+
 ## Сборка
 
 Нужны macOS 14+ и Swift 6.2+ (Command Line Tools). При первой сборке Swift Package Manager скачивает официальный Sparkle 2.10.1 и проверяет его SHA-256. Версия и контрольная сумма зафиксированы в Package.swift.

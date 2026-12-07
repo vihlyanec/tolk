@@ -30,7 +30,27 @@ jobs:
         env:
           TOLK_UNIVERSAL: "1"
           TOLK_WIDGET: "1"
+          TOLK_IPHONE_PAYLOAD: "1"
         run: zsh scripts/build.sh
+      - name: Проверка вложенного проекта и сборка для симулятора iPhone
+        run: |
+          payload="build/Толк.app/Contents/Resources/iPhoneUpdate"
+          committed_payload="$RUNNER_TEMP/tolk-phone-committed"
+          phone_project="$RUNNER_TEMP/tolk-phone-project"
+          python3 scripts/package_iphone_update.py "$committed_payload" --commit HEAD
+          diff -r "$committed_payload" "$payload"
+          python3 - "$payload" "$phone_project" <<'PY'
+          from pathlib import Path
+          from runpy import run_path
+          import sys
+
+          payload, project = map(Path, sys.argv[1:])
+          installer = run_path(str(payload / 'install.py'))
+          installer['extract_payload'](payload, installer['read_manifest'](payload), project)
+          PY
+          xcodebuild -project "$phone_project/TolkPhone.xcodeproj" -scheme TolkPhone \
+            -configuration Debug -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/tolk-phone-derived" CODE_SIGNING_ALLOWED=NO build
 
   web:
     runs-on: ubuntu-latest

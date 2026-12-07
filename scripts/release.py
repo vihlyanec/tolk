@@ -21,7 +21,7 @@ from verify_build_sdk import verify_binary
 
 RELEASES = Path(os.environ.get('TOLK_RELEASE_DIR', ROOT / 'build/releases'))
 SPARKLE_NAMESPACE = '{http://www.andymatuschak.org/xml-namespaces/sparkle}'
-PUBLISH_PATHS = ['Sources','Tests','Resources','scripts','.github','Release','web','Package.swift','README.md','DISTRIBUTION.md','THIRD_PARTY_NOTICES.md','.gitignore']
+PUBLISH_PATHS = ['Sources','Tests','Resources','scripts','.github','Release','web','Package.swift','TolkPhone.xcodeproj','TolkPhone-Info.plist','README.md','DISTRIBUTION.md','THIRD_PARTY_NOTICES.md','.gitignore']
 
 def run(args, **kwargs):
     return subprocess.run([str(a) for a in args], cwd=ROOT, check=True, **kwargs)
@@ -106,6 +106,8 @@ def prepare(args):
         stage = Path(temp); apps = stage / 'apps'; feed = stage / 'feed'; feed.mkdir()
         env = dict(os.environ, TOLK_RELEASE='1', TOLK_TEST_BUILD='1' if args.test_build else '0', TOLK_UNIVERSAL='1', TOLK_VERSION=args.version,
                    TOLK_BUILD=str(args.build), TOLK_OUTPUT_DIR=str(apps))
+        if not args.test_build:
+            env['TOLK_IPHONE_SOURCE_COMMIT'] = commit
         run(['zsh', 'scripts/build.sh'], env=env)
         app = apps / 'Толк.app'
         sdk_version = output(['xcrun', '--sdk', 'macosx', '--show-sdk-version'])

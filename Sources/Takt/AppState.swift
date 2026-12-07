@@ -11,7 +11,15 @@ struct TaskGroup: Identifiable { let id: String; var items: [Item] }
 @Observable final class AppState {
     let pomodoro: PomodoroController
     var pendingFocusTask: Item?
-    var data: Snapshot { didSet { widgetDataChanged?(oldValue) } }
+    var data: Snapshot {
+        didSet {
+            widgetDataChanged?(oldValue)
+            if let cloudDriveSync, !applyingCloudSnapshot,
+               oldValue.items != data.items || oldValue.projects != data.projects || oldValue.tags != data.tags {
+                cloudDriveSync.requestSync()
+            }
+        }
+    }
     @ObservationIgnored var widgetDataChanged: ((Snapshot) -> Void)?
     var area: Area = .tasks
     var scope: Scope = .all
@@ -35,8 +43,10 @@ struct TaskGroup: Identifiable { let id: String; var items: [Item] }
     var queueDateFilter = "Без времени"
     var queueSearch = ""
     var appUpdater: AppUpdater?
+    var phoneUpdater: PhoneUpdater?
     var accountService: AccountService?
     var syncCoordinator: SyncCoordinator?
+    var cloudDriveSync: CloudDriveSync?
     var externalEventID: UUID?
     var errorMessage: String?
     var notice: String?
@@ -57,6 +67,7 @@ struct TaskGroup: Identifiable { let id: String; var items: [Item] }
     @ObservationIgnored private let database: Database?
     @ObservationIgnored private let memoryOnly: Bool
     @ObservationIgnored private var appliedAccountFocus: String?
+    @ObservationIgnored private var applyingCloudSnapshot = false
     @ObservationIgnored private var past: [SnapshotEdit] = []
     @ObservationIgnored private var future: [SnapshotEdit] = []
     @ObservationIgnored private var backupDay = ""
@@ -134,6 +145,7 @@ struct TaskGroup: Identifiable { let id: String; var items: [Item] }
     var isDemo: Bool { memoryOnly }
     var widgetDataAvailable: Bool { database != nil }
     var isSyncTest: Bool { Bundle.main.bundleIdentifier == "local.takt.synctest" || ProcessInfo.processInfo.arguments.contains("--sync-test") }
+    var canSyncViaCloudDrive: Bool { database != nil && !isDemo && !isSyncTest }
     var selected: Item? { data.items.first { $0.id == selectedID } }
     var draggingItem: Item? { draggingID.flatMap(item) }
     func beginDrag(_ item: Item, offset: Int = 0) -> NSItemProvider {
@@ -192,22 +204,49 @@ struct TaskGroup: Identifiable { let id: String; var items: [Item] }
         catch { errorMessage = "Не сохранено: " + error.localizedDescription; return }
         guard next != previous else { return }
         do {
-            _ = try next.validated()
-            if let database {
-                let day = Date().formatted(.iso8601.year().month().day().dateSeparator(.dash))
-                if backupDay != day {
-                    let folder = dataURL.deletingLastPathComponent().appendingPathComponent("Backups")
-                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                    let target = folder.appendingPathComponent("\(day).sqlite")
-                    if !FileManager.default.fileExists(atPath: target.path) { try database.backup(to: target) }
-                    backupDay = day
-                }
-                try database.save(next)
-            }
+            try persist(next)
             if undo { past.append(SnapshotEdit(before: previous, after: next)); if past.count > 80 { past.removeFirst() }; future.removeAll() }
             data = next
             if notifyServices { didSave() }
         } catch { errorMessage = "Не сохранено: \(error.localizedDescription). Изменение не применено." }
+    }
+    private func persist(_ snapshot: Snapshot) throws {
+        _ = try snapshot.validated()
+        guard let database else { return }
+        let day = Date().formatted(.iso8601.year().month().day().dateSeparator(.dash))
+        if backupDay != day {
+            let folder = dataURL.deletingLastPathComponent().appendingPathComponent("Backups")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let target = folder.appendingPathComponent("\(day).sqlite")
+            if !FileManager.default.fileExists(atPath: target.path) { try database.backup(to: target) }
+            backupDay = day
+        }
+        try database.save(snapshot)
+    }
+    func snapshotForCloudDrive() throws -> Snapshot {
+        guard canSyncViaCloudDrive, flushDocumentBodies() else {
+            throw TaktError.storage("Сначала сохраните локальные изменения, чтобы продолжить синхронизацию.")
+        }
+        return data
+    }
+    func saveCloudSnapshot(_ snapshot: Snapshot) throws {
+        guard canSyncViaCloudDrive else { throw TaktError.storage("База на этом Mac недоступна.") }
+        var next = data
+        next.items = snapshot.items
+        next.projects = snapshot.projects
+        next.tags = snapshot.tags
+        next.cloudWorkspace = snapshot.cloudWorkspace
+        let contentChanged = data.items != next.items || data.projects != next.projects || data.tags != next.tags
+        if contentChanged {
+            SyncEngine.enqueueChanges(in: &next)
+            try AccountEngine.enqueue(in: &next)
+        }
+        guard next != data else { return }
+        try persist(next)
+        applyingCloudSnapshot = true
+        data = next
+        applyingCloudSnapshot = false
+        if contentChanged { didSave() }
     }
     func queueQuickDraft(_ draft: QuickCaptureDraft) {
         // Keystrokes stay in the editor's local state. Do not invalidate the main
@@ -354,22 +393,7 @@ struct TaskGroup: Identifiable { let id: String; var items: [Item] }
     func complete(_ id: UUID) {
         guard let item = item(id), item.kind == .task, !item.deleted, item.wontDoAt == nil else { return }
         change { snapshot in
-            if !snapshot.items.contains(where: { $0.id == id }) { snapshot.items.append(item) }
-            guard let index = snapshot.items.firstIndex(where: { $0.id == id }) else { return }
-            let now = Date()
-            snapshot.items[index].completed.toggle()
-            snapshot.items[index].modified = now
-            snapshot.items[index].completedAt = item.completed ? nil : now
-            let project = snapshot.projects.first { $0.id == item.projectID && !$0.archived }
-            if let project {
-                let destination = item.completed ? project.moveOnReopen ?? (item.section == project.moveOnCompletion ? item.sectionBeforeCompletion : nil) : project.moveOnCompletion
-                if let destination, project.sections.contains(destination), item.section != destination {
-                    if !item.completed { snapshot.items[index].sectionBeforeCompletion = item.section }
-                    snapshot.items[index].section = destination
-                }
-            }
-            if item.completed { snapshot.items[index].sectionBeforeCompletion = nil }
-            if !item.completed { appendNextOccurrence(of: item, to: &snapshot, now: now) }
+            snapshot.toggleTaskCompletion(item, calendar: calendar)
         }
         if !item.completed, data.items.first(where: { $0.id == id })?.completed == true {
             onTaskCompleted(data.preferences)
@@ -383,15 +407,8 @@ struct TaskGroup: Identifiable { let id: String; var items: [Item] }
             let now = Date()
             snapshot.items[index].wontDoAt = item.wontDoAt == nil ? now : nil
             snapshot.items[index].modified = now
-            if item.wontDoAt == nil { appendNextOccurrence(of: item, to: &snapshot, now: now) }
+            if item.wontDoAt == nil { snapshot.appendNextTaskOccurrence(of: item, calendar: calendar, at: now) }
         }
-    }
-    private func appendNextOccurrence(of item: Item, to snapshot: inout Snapshot, now: Date) {
-        guard var next = RecurringCalendar.next(item, in: snapshot.items, calendar: calendar),
-              !snapshot.items.contains(where: { $0.id == next.id || ($0.recurrenceSourceID == next.recurrenceSourceID && ($0.recurrenceOriginalDate ?? $0.schedule.date) == next.recurrenceOriginalDate) || $0.repeatParentID == item.id }) else { return }
-        next.created = now
-        next.modified = now
-        snapshot.items.append(next)
     }
     func schedule(_ id: UUID, at date: Date) { update(id) { $0.schedule = .timed(date) } }
     func unschedule(_ id: UUID, clearDay: Bool = false) {
@@ -562,7 +579,12 @@ struct TaskGroup: Identifiable { let id: String; var items: [Item] }
     func restore(_ snapshot: Snapshot) {
         quickDraftSaveTask?.cancel(); quickDraftSaveTask = nil; pendingQuickDraft = nil
         syncCoordinator?.disconnectApple(); syncCoordinator?.disconnectTickTick()
-        change(undo: false) { $0 = snapshot }; past.removeAll(); future.removeAll()
+        let cloudWorkspace = data.cloudWorkspace
+        change(undo: false) { next in
+            next = snapshot
+            next.cloudWorkspace = cloudWorkspace
+        }
+        past.removeAll(); future.removeAll()
     }
     // Content undo must not change the size or position of floating windows.
     private func preservingStickyLayout(in snapshot: Snapshot) -> Snapshot {
