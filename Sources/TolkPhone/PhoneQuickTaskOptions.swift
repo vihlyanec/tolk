@@ -174,7 +174,7 @@ struct PhoneQuickTaskOptions: View {
     }
 
     private var selectedDay: Binding<Date> {
-        Binding(get: { draft.schedule.date ?? .now }, set: chooseDay)
+        Binding(get: { draft.schedule.date ?? .now }, set: { chooseDay($0) })
     }
 
     private var selectedTime: Binding<Date> {
