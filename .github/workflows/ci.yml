@@ -51,6 +51,15 @@ jobs:
           xcodebuild -project "$phone_project/TolkPhone.xcodeproj" -scheme TolkPhone \
             -configuration Debug -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath "$RUNNER_TEMP/tolk-phone-derived" CODE_SIGNING_ALLOWED=NO build
+      - name: Упаковка универсальной сборки для подписи
+        run: ditto -c -k --sequesterRsrc --keepParent "build/Толк.app" "$RUNNER_TEMP/Tolk.app.zip"
+      - name: Сохранить архив универсальной сборки
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tolk-macos-universal
+          path: ${{ runner.temp }}/Tolk.app.zip
+          if-no-files-found: error
+          compression-level: 0
 
   web:
     runs-on: ubuntu-latest
